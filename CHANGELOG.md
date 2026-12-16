@@ -3,6 +3,19 @@
 All notable changes to 2Ship-HiveShock. Format based on [Keep a Changelog](https://keepachangelog.com/).
 Each `## [vX.Y.Z]` section is published as the release notes of that tag.
 
+## [Unreleased]
+
+### Added
+- `Use Enemy Limits` option (`gRemote.HiveShock.UseLimits`, on by default). Turn it off to ignore the enemy limits: every
+  enemy enters right away, up to a safety cap of 100 alive and one boss at a time.
+- The log says why the spawn queue or a command is waiting (one line per cause every 5 s).
+
+### Changed
+- Swimming no longer blocks spawns and dangerous effects.
+
+### Fixed
+- Land enemies no longer appear on a lake bed: they wait for dry ground near Link, and flyers appear over the surface.
+
 ## [v1.1.0] - 2026-11-05
 
 ### Added

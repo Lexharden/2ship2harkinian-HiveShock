@@ -2142,6 +2142,14 @@ void BenMenu::AddEnhancements() {
         .WindowName("Audio Editor");
 }
 
+// Greys out the widgets that do nothing while "Use Enemy Limits" is off.
+static void DisableWithoutHiveShockLimits(WidgetInfo& info) {
+    if (!CVarGetInteger("gRemote.HiveShock.UseLimits", 1)) {
+        info.options->disabled = true;
+        info.options->disabledTooltip = "Turned off by \"Use Enemy Limits\".";
+    }
+}
+
 void BenMenu::AddNetwork() {
     AddMenuEntry("Network", "gSettings.Menu.NetworkSidebarSection");
     AddSidebarEntry("Network", "HiveShock", 1);
@@ -2204,8 +2212,16 @@ void BenMenu::AddNetwork() {
     });
 
     AddWidget(path, "Spawn Queue", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Use Enemy Limits", WIDGET_CVAR_CHECKBOX)
+        .CVar("gRemote.HiveShock.UseLimits")
+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
+            "On: the limits below apply, and the enemies that do not fit wait in the queue.\n"
+            "Off: the limits are ignored and every enemy enters right away, one after another. Many enemies together "
+            "can lower the frame rate or make the game unstable. Only a safety cap of 100 alive stays, and one boss at "
+            "a time."));
     AddWidget(path, "Enemy Load Limit: %d", WIDGET_CVAR_SLIDER_INT)
         .CVar("gRemote.HiveShock.MaxLoad")
+        .PreFunc(DisableWithoutHiveShockLimits)
         .Options(IntSliderOptions()
                      .Min(4)
                      .Max(100)
@@ -2216,6 +2232,7 @@ void BenMenu::AddNetwork() {
                               "discarded: they wait in a queue and enter as enemies are defeated."));
     AddWidget(path, "Elite Head Start: %d", WIDGET_CVAR_SLIDER_INT)
         .CVar("gRemote.HiveShock.EliteReserve")
+        .PreFunc(DisableWithoutHiveShockLimits)
         .Options(IntSliderOptions()
                      .Min(0)
                      .Max(40)
@@ -2228,6 +2245,7 @@ void BenMenu::AddNetwork() {
                               "reserved for it until it fits. 0 turns the head start off."));
     AddWidget(path, "Elite Enemies First", WIDGET_CVAR_CHECKBOX)
         .CVar("gRemote.HiveShock.ElitePriority")
+        .PreFunc(DisableWithoutHiveShockLimits)
         .Options(CheckboxOptions().DefaultValue(true).Tooltip(
             "Elite enemies (Dinolfos, Garo, Garo Master, Iron Knuckle, Floormaster and Eyegore) go ahead of the "
             "ordinary ones waiting in the queue. They still respect the limits: an elite waits for room like any "
@@ -2241,10 +2259,12 @@ void BenMenu::AddNetwork() {
               WIDGET_TEXT);
     AddWidget(path, "Max HiveShock Enemies Alive: %d", WIDGET_CVAR_SLIDER_INT)
         .CVar("gRemote.HiveShock.MaxAlive")
+        .PreFunc(DisableWithoutHiveShockLimits)
         .Options(IntSliderOptions().Min(8).Max(80).DefaultValue(32).Format("%d").Tooltip(
             "Most enemies spawned through HiveShock that can be alive at once, whatever their weight."));
     AddWidget(path, "Max Enemies In The Scene: %d", WIDGET_CVAR_SLIDER_INT)
         .CVar("gRemote.HiveShock.MaxSceneEnemies")
+        .PreFunc(DisableWithoutHiveShockLimits)
         .Options(IntSliderOptions().Min(16).Max(100).DefaultValue(40).Format("%d").Tooltip(
             "Most enemies allowed in the scene in total, counting the game's own. Spawns wait while the scene is "
             "at this number."));

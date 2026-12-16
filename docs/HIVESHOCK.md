@@ -45,6 +45,8 @@ budget, nothing is ever removed to make room:
   garo_master, iron_knuckle, floormaster, eyegore) can use. **Elite Enemies First** (`ElitePriority`) lets them go ahead
   of ordinary ones in the queue. The rules are in `HiveShockAdmission.h` and checked with `static_assert`.
 - **Hard limits** (`MaxAlive` 32, `MaxSceneEnemies` 40): headcount caps.
+- **Use Enemy Limits** (`UseLimits`, default 1): when off, all the limits above are ignored and the queue enters in order,
+  one enemy every 0.1 s. Only a safety cap of 100 alive, the engine actor limit and the one-boss rule stay.
 - Enemies alive when the scene or room changes are queued again so they follow Link. An enemy left more than 700 units
   away for 20 s is moved next to Link.
 - Options: `DefeatOnDeath` (remove alive enemies when Link dies), `DespawnOnZoneChange` (leave them behind and count them
@@ -57,7 +59,8 @@ budget, nothing is ever removed to make room:
 `impulse`, `knockback`, `freeze`, `shock`, `fire`, `heal`, `damage`, `insta_kill` (`instakill`, `kill`), `rupees`,
 `magic`, `bomb`, `blast` (`explode`, `bomb_explode`), `keg`, `rupee_rain`, `hearts`, `invert`, `jinx`, `rescue`.
 
-Dangerous effects wait while Link cannot fight (cutscene, shop, minigame, horse, swimming, talking, ocarina, fade).
+Dangerous effects wait while Link cannot fight (cutscene, shop, minigame, horse, talking, ocarina, fade). Swimming does
+not block them; land enemies wait until there is dry ground nearby.
 
 ### Buffs (`duration` in seconds, `strength` optional)
 
@@ -84,6 +87,7 @@ instead of stopping at 00:09:00), `time_up` (`times_up`, `time_zero`: moon crash
 | `gCheats.HiveShockEnabled` | 1 | Server on/off |
 | `gRemote.HiveShock.Port` | 43000 | Listen port (applied when enabling) |
 | `gRemote.HiveShock.Token` | empty | Access token |
+| `gRemote.HiveShock.UseLimits` | 1 | 0 ignores every enemy limit below |
 | `gRemote.HiveShock.MaxLoad` | 14 | Enemy load limit |
 | `gRemote.HiveShock.EliteReserve` | 10 | Elite head start |
 | `gRemote.HiveShock.ElitePriority` | 1 | Elites first in the queue |

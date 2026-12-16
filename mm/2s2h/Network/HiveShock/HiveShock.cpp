@@ -160,6 +160,8 @@ constexpr u32 kUnavailableAttempts = 10; // intentos fallidos tras los que se av
 constexpr u32 kRoomGraceTicks = 40;
 // Un enemigo inyectado así de lejos de Link durante este tiempo se considera atascado y se mueve junto a él.
 constexpr f32 kStuckDistance = 700.0f;
+// Water deeper than this over the floor counts as "submerged" for spawn placement (shallow wading is fine).
+constexpr f32 kMaxWadeDepth = 30.0f;
 constexpr u32 kStuckTicks = 20 * 20;
 constexpr u32 kStuckCheckTicks = 20;
 // Los spawns pendientes se escriben a disco (con límite de frecuencia) para que un crash o reinicio no pierda lo
@@ -171,6 +173,8 @@ constexpr const char* kBacklogFileName = "hiveshock_pending.json";
 constexpr f32 kDefaultSlowMult = 0.5f;
 constexpr s32 kDefaultMaxAlive = 32;
 constexpr s32 kDefaultMaxSceneEnemies = 40;
+// Con los límites apagados (gRemote.HiveShock.UseLimits = 0) solo queda este tope de enemigos inyectados vivos.
+constexpr s32 kSafetyCap = 100;
 // Presupuesto blando: suma de SpawnDef::weight de los enemigos inyectados vivos (gRemote.HiveShock.MaxLoad).
 constexpr s32 kDefaultMaxLoad = 14;
 #define CVAR_HS(name) "gRemote.HiveShock." name
@@ -658,6 +662,13 @@ u32 gNextSpawnTick = 0;
 u32 gSpawnUnblockTick = 0;
 u32 gLastEliteWaitLogTick = 0;
 u32 gLastOrdinaryWaitLogTick = 0;
+// Diagnostic throttles (one log line per cause every few seconds).
+u32 gLastBlockedQueueLogTick = 0;
+u32 gLastBlockedCommandLogTick = 0;
+u32 gLastRoomLoadingLogTick = 0;
+u32 gLastObjectLogTick = 0;
+u32 gLastWaterHoldLogTick = 0;
+constexpr u32 kDiagLogTicks = 100; // 5 s
 u32 gRoomGraceUntilTick = 0;
 s16 gLastRoom = -1;
 bool gSpawningActor = false; // true solo mientras SpawnActorInAnyRoom llama a Actor_Spawn (ver HiveShock.h)
@@ -889,45 +900,69 @@ bool IsPlayerOnSwampBoat() {
     return false;
 }
 
-// Link cannot fight: boat, shops, minigames, horse, swim, talk, ocarina, CS, fade.
-// Dangerous gifts stay queued until this returns false.
-bool IsPlayerUnableToFight() {
+// Why Link cannot fight right now (boat, shops, minigames, horse, talk, ocarina, CS, fade), or nullptr if he can.
+// Swimming is NOT a blocker: the game handles hits in water (see func_80833B18); spawns pick their own position
+// (see FindSpawnPosition). Dangerous gifts stay queued while this returns a reason.
+const char* PlayerBlockReason() {
     if (gPlayState == nullptr) {
-        return true;
+        return "no play state";
     }
     if (IS_PAUSED(&gPlayState->pauseCtx)) {
-        return true;
+        return "paused";
     }
     if (IsSceneChangeInProgress()) {
-        return true;
+        return "scene change / transition / death";
     }
 
     Player* player = GET_PLAYER(gPlayState);
     if (player == nullptr) {
-        return true;
+        return "no player";
     }
     if (Player_InBlockingCsMode(gPlayState, player)) {
-        return true;
+        return "blocking cutscene mode";
     }
-    if (player->stateFlags1 & (PLAYER_STATE1_TALKING | PLAYER_STATE1_800000 | PLAYER_STATE1_8000000)) {
-        return true;
+    if (player->stateFlags1 & PLAYER_STATE1_TALKING) {
+        return "talking";
+    }
+    if (player->stateFlags1 & PLAYER_STATE1_800000) {
+        return "riding / stateFlags1 0x800000";
     }
     if (player->stateFlags2 & PLAYER_STATE2_USING_OCARINA) {
-        return true;
+        return "using ocarina";
     }
     if (gSaveContext.minigameStatus == MINIGAME_STATUS_ACTIVE) {
-        return true;
+        return "minigame active";
     }
     if (gPlayState->interfaceCtx.minigameState != MINIGAME_STATE_NONE) {
-        return true;
+        return "minigame state";
     }
     if (gPlayState->interfaceCtx.restrictions.bButton != 0) {
-        return true;
+        return "B button restricted";
     }
     if (IsPlayerOnSwampBoat()) {
-        return true;
+        return "on swamp boat";
     }
-    return false;
+    return nullptr;
+}
+
+bool IsPlayerUnableToFight() {
+    return PlayerBlockReason() != nullptr;
+}
+
+bool IsPlayerSwimming() {
+    if (gPlayState == nullptr) {
+        return false;
+    }
+    Player* player = GET_PLAYER(gPlayState);
+    return player != nullptr && (player->stateFlags1 & PLAYER_STATE1_8000000) != 0;
+}
+
+// Rate-limited diagnostic log: one line per `key` every `intervalTicks` ticks (game runs at 20 ticks/s).
+void LogThrottled(u32& lastTick, u32 intervalTicks, const std::string& message) {
+    if (lastTick == 0 || gTick - lastTick >= intervalTicks) {
+        lastTick = gTick == 0 ? 1 : gTick;
+        SPDLOG_INFO("HiveShock: {}", message);
+    }
 }
 
 bool ShouldDeferDangerousEffects() {
@@ -1689,6 +1724,12 @@ s32 CountLiveTrackedEnemies() {
     return count;
 }
 
+// Apagado: se ignoran MaxLoad, EliteReserve, ElitePriority, MaxAlive y MaxSceneEnemies. Siguen kSafetyCap, el límite
+// de actores del motor y la regla de un solo jefe vivo.
+bool UseLimits() {
+    return CVarGetInteger(CVAR_HS("UseLimits"), 1) != 0;
+}
+
 s32 GetMaxAlive() {
     return std::max(1, CVarGetInteger(CVAR_HS("MaxAlive"), kDefaultMaxAlive));
 }
@@ -1782,6 +1823,9 @@ const char* NoRoomReason(const SpawnDef& def) {
         if (!HiveShockAdmission::CanAdmitBoss(bossesAlive)) {
             return "a boss is already alive";
         }
+    }
+    if (!UseLimits()) {
+        return CountLiveTrackedEnemies() < kSafetyCap ? nullptr : "the safety cap is reached";
     }
     const HiveShockAdmission::Config config = AdmissionConfig();
     const s32 eliteSlots = HiveShockAdmission::EliteSlots(config.eliteReserve, kEliteWeight);
@@ -1979,8 +2023,20 @@ bool FindSpawnPosition(const SpawnDef& def, Player* player, s16 yawOffset, f32 r
             Vec3f rayPos = candidate;
             f32 floorY = BgCheck_EntityRaycastFloor1(&gPlayState->colCtx, &poly, &rayPos);
             if (floorY > BGCHECK_Y_MIN) {
+                // The floor raycast ignores water. Land enemies must not appear on a lake bed, where they would sink
+                // out of reach; flyers are placed relative to the surface instead.
+                f32 waterY = BGCHECK_Y_MIN;
+                WaterBox* waterBox = nullptr;
+                s32 waterBgId = 0;
+                const bool hasWater = BgCheck_GetWaterSurface(gPlayState, &gPlayState->colCtx, candidate.x, candidate.z,
+                                                              &waterY, &waterBox, &waterBgId) != 0;
+                const bool submerged = hasWater && (waterY - floorY) > kMaxWadeDepth;
+                const bool flyer = def.yOffset > 0.0f;
+                if (submerged && !flyer) {
+                    continue;
+                }
                 pos = candidate;
-                pos.y = floorY;
+                pos.y = (submerged && flyer) ? waterY : floorY;
                 foundFloor = true;
             }
         }
@@ -2004,6 +2060,9 @@ ApplyResult SpawnDefNow(const SpawnDef& def, const std::string& user, s16 yawOff
     }
     // Sala cargándose: esperar en vez de spawnear en una escena a medio inicializar.
     if (gPlayState->roomCtx.status != 0) {
+        LogThrottled(gLastRoomLoadingLogTick, kDiagLogTicks,
+                     fmt::format("'{}' deferred: room is loading (roomCtx.status={})", def.name,
+                                 (int)gPlayState->roomCtx.status));
         return ApplyResult::Deferred;
     }
     // Sin sitio en este carril: esperar a que muera un enemigo en vez de quitar uno.
@@ -2011,16 +2070,29 @@ ApplyResult SpawnDefNow(const SpawnDef& def, const std::string& user, s16 yawOff
         if (whyBlocked != nullptr) {
             *whyBlocked = noRoom;
         }
-        return ApplyResult::LaneFull;
+        // Sin límites, un jefe que espera a que muera otro no debe frenar al resto de la cola.
+        return def.boss && !UseLimits() ? ApplyResult::Held : ApplyResult::LaneFull;
     }
 
     ApplyResult objectResult = EnsureObjectLoaded(def.objectId);
     if (objectResult != ApplyResult::Applied) {
+        LogThrottled(gLastObjectLogTick, kDiagLogTicks,
+                     fmt::format("'{}' {}: object {} not ready [{}]", def.name,
+                                 objectResult == ApplyResult::Skipped ? "cannot load (no free object slot / no space)"
+                                                                      : "waiting for object load",
+                                 (int)def.objectId, DescribeCapacity()));
         return objectResult;
     }
 
     Vec3f pos;
-    FindSpawnPosition(def, player, yawOffset, radius, pos);
+    const bool foundFloor = FindSpawnPosition(def, player, yawOffset, radius, pos);
+    // Swimming with no dry ground nearby: a land enemy would sink, so wait for Link to get closer to the shore
+    // instead of spawning it underwater. Flyers are never held (they are placed over the surface).
+    if (!foundFloor && IsPlayerSwimming() && def.yOffset <= 0.0f) {
+        LogThrottled(gLastWaterHoldLogTick, kDiagLogTicks,
+                     fmt::format("'{}' held: Link is swimming and there is no dry ground nearby", def.name));
+        return ApplyResult::Held;
+    }
 
     s16 faceYaw = Math_Vec3f_Yaw(&pos, &player->actor.world.pos);
     s32 params = def.aggroBit ? (def.params | kBridgeForceAggroParam) : def.params;
@@ -2215,7 +2287,7 @@ void UpdateStatsSnapshot() {
     gStatWaiting = waiting;
     gStatEliteWaiting = eliteWaiting;
 
-    const s32 reserve = GetEliteReserve();
+    const s32 reserve = UseLimits() ? GetEliteReserve() : 0; // 0 lo oculta en el contador
     gStatEliteBankMax = reserve;
     gStatEliteBank = std::min(CurrentLoads().elite, reserve);
 }
@@ -2286,7 +2358,12 @@ void TickPendingSpawns() {
     if (gPlayState == nullptr || gPendingSpawns.empty()) {
         return;
     }
-    if (IsPlayerUnableToFight() || gTick < gSpawnUnblockTick) {
+    if (const char* blocked = PlayerBlockReason()) {
+        LogThrottled(gLastBlockedQueueLogTick, kDiagLogTicks,
+                     fmt::format("spawn queue paused ({} waiting): {}", gPendingSpawns.size(), blocked));
+        return;
+    }
+    if (gTick < gSpawnUnblockTick) {
         return;
     }
     // Un spawn por turno, separados kSpawnGapFrames, para que un relleno tras varias muertes no llegue de golpe.
@@ -2301,7 +2378,8 @@ void TickPendingSpawns() {
     // reservado para el élite, acumulándose baja tras baja hasta que cabe, en lugar de rellenarse con el siguiente
     // lobo. Un bloqueo que afecta a todos (cutscene, sala cargando) termina el recorrido.
     using HiveShockAdmission::Lane;
-    const bool elitePriority = CVarGetInteger(CVAR_HS("ElitePriority"), 1) != 0;
+    const bool useLimits = UseLimits();
+    const bool elitePriority = useLimits && CVarGetInteger(CVAR_HS("ElitePriority"), 1) != 0;
     bool laneBlocked[2] = { false, false };
     for (int pass = elitePriority ? 0 : 1; pass < 2; pass++) {
         // El hueco liberado pertenece al élite que espera: los ordinarios contados no pasan, pero fairy/bombchu no usan
@@ -2341,7 +2419,7 @@ void TickPendingSpawns() {
                     }
                     gPendingSpawns.erase(it);
                     gBacklogDirty = true;
-                    gNextSpawnTick = gTick + (def->weight <= 1 ? kSpawnGapFramesLight : kSpawnGapFrames);
+                    gNextSpawnTick = gTick + (!useLimits || def->weight <= 1 ? kSpawnGapFramesLight : kSpawnGapFrames);
                     return;
                 case ApplyResult::Deferred:
                     return;
@@ -2753,6 +2831,9 @@ ApplyResult ApplyCommand(const json& cmd) {
     }
 
     if (IsDangerousAction(action) && ShouldDeferDangerousEffects()) {
+        const char* reason = PlayerBlockReason();
+        LogThrottled(gLastBlockedCommandLogTick, kDiagLogTicks,
+                     fmt::format("command '{}' deferred: {}", action, reason != nullptr ? reason : "unknown"));
         return ApplyResult::Deferred;
     }
 
