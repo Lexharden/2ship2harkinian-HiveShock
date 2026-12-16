@@ -3,7 +3,7 @@
 All notable changes to 2Ship-HiveShock. Format based on [Keep a Changelog](https://keepachangelog.com/).
 Each `## [vX.Y.Z]` section is published as the release notes of that tag.
 
-## [Unreleased]
+## [v1.2.0] - 2026-12-16
 
 ### Added
 - `Use Enemy Limits` option (`gRemote.HiveShock.UseLimits`, on by default). Turn it off to ignore the enemy limits: every
